@@ -55,13 +55,18 @@ void TapFilterMicrophone::design_(uint32_t sample_rate) {
   this->dc_r_ = std::exp(-2.0f * PI_F * 20.0f / fs);
   this->dc_x1_ = this->dc_y1_ = 0.0f;
 
-  // Click mute: 10 ms look-ahead, 1 ms fade out, 30 ms fade in
+  // Click mute: 10 ms look-ahead, 1 ms fade out, 10 ms fade in, 10 ms envelope release
   this->click_threshold_ = this->click_threshold_db_ < 0.0f ? std::pow(10.0f, this->click_threshold_db_ / 20.0f) : 2.0f;
-  this->click_hold_samples_ = static_cast<uint32_t>(static_cast<uint64_t>(this->click_hold_ms_) * sample_rate / 1000);
+  this->click_release_ = std::pow(10.0f, this->click_release_db_ / 20.0f);
+  this->click_max_samples_ = sample_rate * 8 / 10;
+  this->env_release_ = std::exp(-1.0f / (0.010f * fs));
   this->mute_down_ = 1.0f - std::exp(-1.0f / (0.001f * fs));
-  this->mute_up_ = 1.0f - std::exp(-1.0f / (0.030f * fs));
+  this->mute_up_ = 1.0f - std::exp(-1.0f / (0.010f * fs));
   this->delay_.assign(std::max<size_t>(1, sample_rate / 100), 0.0f);
   this->delay_pos_ = 0;
+  this->env_ = 0.0f;
+  this->clicking_ = false;
+  this->clicking_samples_ = 0;
   this->mute_remaining_ = 0;
   this->mute_gain_ = 1.0f;
 
@@ -86,9 +91,9 @@ void TapFilterMicrophone::dump_config() {
                 "  High-pass: %.0f Hz, Low-pass: %.0f Hz\n"
                 "  Mains notch: %.0f Hz x %u harmonics, Q %.1f\n"
                 "  Sections: %u\n"
-                "  Click mute: %.0f dBFS, hold %u ms%s",
+                "  Click mute: above %.0f dBFS, release below %.0f dBFS%s",
                 this->gain_db_, this->high_pass_, this->low_pass_, this->mains_, this->harmonics_, this->notch_q_,
-                (unsigned) this->chain_.size(), this->click_threshold_db_, (unsigned) this->click_hold_ms_,
+                (unsigned) this->chain_.size(), this->click_threshold_db_, this->click_release_db_,
                 this->click_threshold_db_ < 0.0f ? "" : " (disabled)");
 }
 
@@ -156,9 +161,19 @@ void TapFilterMicrophone::process_audio_(const microphone::AudioCapture &capture
     for (auto &section : this->chain_)
       y = section.run(y);
 
-    // Click mute: decide on the raw sample, apply to the filtered audio 10 ms later
+    // Click mute, level based: start when the raw input is above the threshold, end when the filtered
+    // signal has settled below the release level. Applied to the audio 10 ms later (look-ahead).
+    const float ay = std::fabs(y);
+    this->env_ = ay > this->env_ ? ay : this->env_ * this->env_release_;
     if (std::fabs(x) > this->click_threshold_) {
-      this->mute_remaining_ = this->click_hold_samples_ + static_cast<uint32_t>(this->delay_.size());
+      this->clicking_ = true;
+      this->clicking_samples_ = 0;
+    } else if (this->clicking_) {
+      if (this->env_ < this->click_release_ || ++this->clicking_samples_ > this->click_max_samples_)
+        this->clicking_ = false;
+    }
+    if (this->clicking_) {
+      this->mute_remaining_ = static_cast<uint32_t>(this->delay_.size()) + 1;
     } else if (this->mute_remaining_ > 0) {
       this->mute_remaining_--;
     }

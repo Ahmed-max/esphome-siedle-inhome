@@ -12,7 +12,7 @@ Signal chain, all in the source microphone's task, no extra buffers or tasks:
 2. Mains hum notches: fundamental and harmonics (default 50 Hz × 7)
 3. 2nd-order Butterworth high-pass (default 150 Hz)
 4. 2nd-order Butterworth low-pass (default 6 kHz)
-5. Click mute: bus telegrams (~20 V pulses) are far louder than any speech on the tap. When the raw input goes above `click_threshold`, the output is muted. A 10 ms look-ahead means the click never reaches the output, and the audio fades back in after `click_hold`. There is no noise gate: everything else passes untouched.
+5. Click mute, purely level based: bus telegrams (~20 V pulses) are far louder than any speech on the tap. When the raw input goes above `click_threshold`, the output is muted, and a 10 ms look-ahead means the click never reaches it. The output comes back as soon as the filtered signal has fallen below `click_release`, which is when the filters have stopped ringing from the pulse. There is no noise gate: everything else passes untouched.
 6. Gain (default 45 dB), adjustable at runtime
 7. `tanh` soft limiter: nothing ever clips hard
 
@@ -49,7 +49,7 @@ microphone:
     notch_harmonics: 7  # 0 disables the notches
     notch_q: 15
     click_threshold: -28  # dBFS of the raw input; 0 disables the click mute
-    click_hold: 400ms
+    click_release: -65   # dBFS of the filtered signal before gain
 ```
 
 Change the gain at runtime, for example from a number entity:
@@ -81,7 +81,7 @@ number:
 | `notch_harmonics` | 7 | 0–12 | Number of notches (f, 2f, 3f, …) |
 | `notch_q` | 15 | 1–100 | Notch sharpness |
 | `click_threshold` | −28 | −60–0 dBFS | Raw input level that triggers the click mute; 0 disables it |
-| `click_hold` | 400 ms | up to 5 s | How long the output stays muted after the last click |
+| `click_release` | −65 | −90 to −20 dBFS | Mute ends when the filtered signal (before gain) is back below this level. A safety cap ends it after 800 ms at most |
 
 ### Background
 

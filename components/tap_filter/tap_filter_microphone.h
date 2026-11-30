@@ -26,9 +26,10 @@ struct Biquad {
 
 /// Microphone that cleans up the Siedle bus tap: 32-bit mono in, 16-bit mono out.
 /// DC block -> mains notches -> high-pass -> low-pass -> click mute -> gain -> tanh soft limiter.
-/// Click mute: bus telegrams are ~20 V pulses, far above any speech on the tap. When the raw input
-/// exceeds the threshold the output is muted (10 ms look-ahead, so the click never reaches it) and
-/// fades back in after the hold time. Nothing else is gated.
+/// Click mute, purely level based: bus telegrams are ~20 V pulses, far above any speech on the tap.
+/// The output is muted while the raw input is above the threshold (10 ms look-ahead, so the click
+/// never reaches it) and until the filtered signal has fallen back below the release level, i.e. the
+/// filters have stopped ringing from the pulse. Nothing else is gated.
 /// Runs in the source microphone's data callback (its task); no buffer or task of its own.
 class TapFilterMicrophone final : public Component, public microphone::Microphone {
  public:
@@ -55,7 +56,8 @@ class TapFilterMicrophone final : public Component, public microphone::Microphon
   void set_notch_q(float q) { this->notch_q_ = q; }
   /// Click mute: raw input above this level (dBFS) mutes the output; 0 disables it.
   void set_click_threshold_db(float db) { this->click_threshold_db_ = db; }
-  void set_click_hold_ms(uint32_t ms) { this->click_hold_ms_ = ms; }
+  /// Click mute ends once the filtered signal (before gain) has fallen below this level (dBFS).
+  void set_click_release_db(float db) { this->click_release_db_ = db; }
 
  protected:
   void design_(uint32_t sample_rate);
@@ -78,9 +80,13 @@ class TapFilterMicrophone final : public Component, public microphone::Microphon
 
   // Click mute (bus telegrams): look-ahead delay so the mute is in place before the click reaches the output
   float click_threshold_db_{-28.0f};
-  uint32_t click_hold_ms_{400};
+  float click_release_db_{-65.0f};
   float click_threshold_{0.0398f};
-  uint32_t click_hold_samples_{6400};
+  float click_release_{0.00056f};
+  bool clicking_{false};
+  uint32_t clicking_samples_{0};
+  uint32_t click_max_samples_{12800};  // safety: never stay muted longer than 800 ms after the last click
+  float env_{0.0f}, env_release_{0.994f};
   uint32_t mute_remaining_{0};
   float mute_gain_{1.0f};
   float mute_down_{0.06f}, mute_up_{0.002f};

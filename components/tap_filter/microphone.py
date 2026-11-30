@@ -23,7 +23,7 @@ CONF_MAINS_FREQUENCY = "mains_frequency"
 CONF_NOTCH_HARMONICS = "notch_harmonics"
 CONF_NOTCH_Q = "notch_q"
 CONF_CLICK_THRESHOLD = "click_threshold"
-CONF_CLICK_HOLD = "click_hold"
+CONF_CLICK_RELEASE = "click_release"
 
 TapFilterMicrophone = tap_filter_ns.class_(
     "TapFilterMicrophone", cg.Component, microphone.Microphone
@@ -58,10 +58,8 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_NOTCH_Q, default=15.0): cv.float_range(min=1.0, max=100.0),
             # Mute bus telegram clicks: raw input level in dBFS, 0 disables
             cv.Optional(CONF_CLICK_THRESHOLD, default=-28.0): cv.float_range(min=-60.0, max=0.0),
-            cv.Optional(CONF_CLICK_HOLD, default="400ms"): cv.All(
-                cv.positive_time_period_milliseconds,
-                cv.Range(max=cv.TimePeriod(milliseconds=5000)),
-            ),
+            # Mute ends when the filtered signal (before gain) is back below this level, dBFS
+            cv.Optional(CONF_CLICK_RELEASE, default=-65.0): cv.float_range(min=-90.0, max=-20.0),
         }
     ).extend(cv.COMPONENT_SCHEMA),
     cv.only_on([PLATFORM_ESP32]),
@@ -91,4 +89,4 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_notch_harmonics(config[CONF_NOTCH_HARMONICS]))
     cg.add(var.set_notch_q(config[CONF_NOTCH_Q]))
     cg.add(var.set_click_threshold_db(config[CONF_CLICK_THRESHOLD]))
-    cg.add(var.set_click_hold_ms(config[CONF_CLICK_HOLD].total_milliseconds))
+    cg.add(var.set_click_release_db(config[CONF_CLICK_RELEASE]))
