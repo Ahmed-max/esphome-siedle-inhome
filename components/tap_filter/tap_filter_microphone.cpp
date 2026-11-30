@@ -4,6 +4,7 @@
 
 #include "esphome/core/log.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace esphome::tap_filter {
@@ -53,6 +54,17 @@ void TapFilterMicrophone::design_(uint32_t sample_rate) {
     this->chain_.push_back(low_pass(this->low_pass_, fs));
   this->dc_r_ = std::exp(-2.0f * PI_F * 20.0f / fs);
   this->dc_x1_ = this->dc_y1_ = 0.0f;
+
+  // Click mute: 10 ms look-ahead, 1 ms fade out, 30 ms fade in
+  this->click_threshold_ = this->click_threshold_db_ < 0.0f ? std::pow(10.0f, this->click_threshold_db_ / 20.0f) : 2.0f;
+  this->click_hold_samples_ = static_cast<uint32_t>(static_cast<uint64_t>(this->click_hold_ms_) * sample_rate / 1000);
+  this->mute_down_ = 1.0f - std::exp(-1.0f / (0.001f * fs));
+  this->mute_up_ = 1.0f - std::exp(-1.0f / (0.030f * fs));
+  this->delay_.assign(std::max<size_t>(1, sample_rate / 100), 0.0f);
+  this->delay_pos_ = 0;
+  this->mute_remaining_ = 0;
+  this->mute_gain_ = 1.0f;
+
   this->designed_rate_ = sample_rate;
 }
 
@@ -73,9 +85,11 @@ void TapFilterMicrophone::dump_config() {
                 "  Gain: %.1f dB\n"
                 "  High-pass: %.0f Hz, Low-pass: %.0f Hz\n"
                 "  Mains notch: %.0f Hz x %u harmonics, Q %.1f\n"
-                "  Sections: %u",
+                "  Sections: %u\n"
+                "  Click mute: %.0f dBFS, hold %u ms%s",
                 this->gain_db_, this->high_pass_, this->low_pass_, this->mains_, this->harmonics_, this->notch_q_,
-                (unsigned) this->chain_.size());
+                (unsigned) this->chain_.size(), this->click_threshold_db_, (unsigned) this->click_hold_ms_,
+                this->click_threshold_db_ < 0.0f ? "" : " (disabled)");
 }
 
 void TapFilterMicrophone::start() {
@@ -141,7 +155,21 @@ void TapFilterMicrophone::process_audio_(const microphone::AudioCapture &capture
     this->dc_y1_ = y;
     for (auto &section : this->chain_)
       y = section.run(y);
-    const float z = std::tanh(y * gain) * 0.95f;  // soft limiter, never clips
+
+    // Click mute: decide on the raw sample, apply to the filtered audio 10 ms later
+    if (std::fabs(x) > this->click_threshold_) {
+      this->mute_remaining_ = this->click_hold_samples_ + static_cast<uint32_t>(this->delay_.size());
+    } else if (this->mute_remaining_ > 0) {
+      this->mute_remaining_--;
+    }
+    const float target = this->mute_remaining_ > 0 ? 0.0f : 1.0f;
+    this->mute_gain_ += (target - this->mute_gain_) * (target < this->mute_gain_ ? this->mute_down_ : this->mute_up_);
+    const float delayed = this->delay_[this->delay_pos_];
+    this->delay_[this->delay_pos_] = y;
+    if (++this->delay_pos_ >= this->delay_.size())
+      this->delay_pos_ = 0;
+
+    const float z = std::tanh(delayed * gain * this->mute_gain_) * 0.95f;  // soft limiter, never clips
     out[i] = static_cast<int16_t>(std::lrintf(z * 32767.0f));
   }
 

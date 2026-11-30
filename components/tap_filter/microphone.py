@@ -2,7 +2,7 @@
 
 Takes 32-bit mono audio from another microphone and outputs 16-bit mono:
 DC block -> mains-hum notches (fundamental + harmonics) -> 2nd-order high-pass
--> 2nd-order low-pass -> gain -> soft limiter (tanh).
+-> 2nd-order low-pass -> click mute (bus telegrams) -> gain -> soft limiter (tanh).
 Defaults are the "gentle" setting chosen by listening tests (README §5.5).
 """
 import esphome.codegen as cg
@@ -22,6 +22,8 @@ CONF_LOW_PASS = "low_pass"
 CONF_MAINS_FREQUENCY = "mains_frequency"
 CONF_NOTCH_HARMONICS = "notch_harmonics"
 CONF_NOTCH_Q = "notch_q"
+CONF_CLICK_THRESHOLD = "click_threshold"
+CONF_CLICK_HOLD = "click_hold"
 
 TapFilterMicrophone = tap_filter_ns.class_(
     "TapFilterMicrophone", cg.Component, microphone.Microphone
@@ -54,6 +56,12 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_MAINS_FREQUENCY, default=50): cv.one_of(50, 60, int=True),
             cv.Optional(CONF_NOTCH_HARMONICS, default=7): cv.int_range(min=0, max=12),
             cv.Optional(CONF_NOTCH_Q, default=15.0): cv.float_range(min=1.0, max=100.0),
+            # Mute bus telegram clicks: raw input level in dBFS, 0 disables
+            cv.Optional(CONF_CLICK_THRESHOLD, default=-28.0): cv.float_range(min=-60.0, max=0.0),
+            cv.Optional(CONF_CLICK_HOLD, default="400ms"): cv.All(
+                cv.positive_time_period_milliseconds,
+                cv.Range(max=cv.TimePeriod(milliseconds=5000)),
+            ),
         }
     ).extend(cv.COMPONENT_SCHEMA),
     cv.only_on([PLATFORM_ESP32]),
@@ -82,3 +90,5 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_mains_frequency(config[CONF_MAINS_FREQUENCY]))
     cg.add(var.set_notch_harmonics(config[CONF_NOTCH_HARMONICS]))
     cg.add(var.set_notch_q(config[CONF_NOTCH_Q]))
+    cg.add(var.set_click_threshold_db(config[CONF_CLICK_THRESHOLD]))
+    cg.add(var.set_click_hold_ms(config[CONF_CLICK_HOLD].total_milliseconds))
