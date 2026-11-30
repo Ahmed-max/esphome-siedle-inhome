@@ -1,0 +1,153 @@
+#include "tap_filter_microphone.h"
+
+#ifdef USE_ESP32
+
+#include "esphome/core/log.h"
+
+#include <cstring>
+
+namespace esphome::tap_filter {
+
+static const char *const TAG = "tap_filter";
+
+// Largest chunk we expect from the I2S microphone; reserved up front so the audio task never allocates
+static constexpr size_t RESERVE_BYTES = 4096;
+static constexpr float PI_F = 3.14159265358979f;
+
+// RBJ audio-EQ cookbook sections
+static Biquad make_section(float b0, float b1, float b2, float a0, float a1, float a2) {
+  Biquad s;
+  s.b0 = b0 / a0;
+  s.b1 = b1 / a0;
+  s.b2 = b2 / a0;
+  s.a1 = a1 / a0;
+  s.a2 = a2 / a0;
+  return s;
+}
+
+static Biquad notch(float f0, float q, float fs) {
+  const float w0 = 2.0f * PI_F * f0 / fs, cs = std::cos(w0), alpha = std::sin(w0) / (2.0f * q);
+  return make_section(1.0f, -2.0f * cs, 1.0f, 1.0f + alpha, -2.0f * cs, 1.0f - alpha);
+}
+
+static Biquad high_pass(float f0, float fs) {  // Butterworth (Q = 1/sqrt2)
+  const float w0 = 2.0f * PI_F * f0 / fs, cs = std::cos(w0), alpha = std::sin(w0) / (2.0f * 0.70710678f);
+  return make_section((1.0f + cs) / 2.0f, -(1.0f + cs), (1.0f + cs) / 2.0f, 1.0f + alpha, -2.0f * cs, 1.0f - alpha);
+}
+
+static Biquad low_pass(float f0, float fs) {  // Butterworth (Q = 1/sqrt2)
+  const float w0 = 2.0f * PI_F * f0 / fs, cs = std::cos(w0), alpha = std::sin(w0) / (2.0f * 0.70710678f);
+  return make_section((1.0f - cs) / 2.0f, 1.0f - cs, (1.0f - cs) / 2.0f, 1.0f + alpha, -2.0f * cs, 1.0f - alpha);
+}
+
+void TapFilterMicrophone::design_(uint32_t sample_rate) {
+  const float fs = static_cast<float>(sample_rate);
+  this->chain_.clear();
+  for (uint8_t k = 1; k <= this->harmonics_; k++) {
+    const float f = this->mains_ * k;
+    if (f < fs * 0.45f)
+      this->chain_.push_back(notch(f, this->notch_q_, fs));
+  }
+  this->chain_.push_back(high_pass(this->high_pass_, fs));
+  if (this->low_pass_ < fs * 0.49f)
+    this->chain_.push_back(low_pass(this->low_pass_, fs));
+  this->dc_r_ = std::exp(-2.0f * PI_F * 20.0f / fs);
+  this->dc_x1_ = this->dc_y1_ = 0.0f;
+  this->designed_rate_ = sample_rate;
+}
+
+void TapFilterMicrophone::setup() {
+  const audio::AudioStreamInfo src = this->source_->get_audio_stream_info();
+  this->audio_stream_info_ = audio::AudioStreamInfo(16, 1, src.get_sample_rate());
+  this->chain_.reserve(this->harmonics_ + 2);
+  this->design_(src.get_sample_rate());
+  this->output_buffer_.reserve(RESERVE_BYTES);
+
+  this->source_->add_data_callback([this](const microphone::AudioCapture &capture) { this->process_audio_(capture); });
+  this->disable_loop();
+}
+
+void TapFilterMicrophone::dump_config() {
+  ESP_LOGCONFIG(TAG,
+                "Tap Filter Microphone:\n"
+                "  Gain: %.1f dB\n"
+                "  High-pass: %.0f Hz, Low-pass: %.0f Hz\n"
+                "  Mains notch: %.0f Hz x %u harmonics, Q %.1f\n"
+                "  Sections: %u",
+                this->gain_db_, this->high_pass_, this->low_pass_, this->mains_, this->harmonics_, this->notch_q_,
+                (unsigned) this->chain_.size());
+}
+
+void TapFilterMicrophone::start() {
+  if (this->is_failed() || this->active_listeners_ == UINT8_MAX)
+    return;
+  ++this->active_listeners_;
+  this->enable_loop();
+}
+
+void TapFilterMicrophone::stop() {
+  if (this->active_listeners_ == 0)
+    return;
+  --this->active_listeners_;
+  this->enable_loop();
+}
+
+void TapFilterMicrophone::loop() {
+  if (this->active_listeners_ == 0) {
+    if (this->state_ != microphone::STATE_STOPPED) {
+      this->source_->stop();
+      this->state_ = microphone::STATE_STOPPED;
+    }
+    this->disable_loop();
+    return;
+  }
+  switch (this->state_) {
+    case microphone::STATE_STOPPED:
+      this->source_->start();
+      this->state_ = microphone::STATE_STARTING;
+      break;
+    case microphone::STATE_STARTING:
+      if (this->source_->is_running())
+        this->state_ = microphone::STATE_RUNNING;
+      break;
+    case microphone::STATE_RUNNING:
+      if (!this->source_->is_running())
+        this->state_ = microphone::STATE_STARTING;
+      break;
+    case microphone::STATE_STOPPING:
+      break;
+  }
+}
+
+void TapFilterMicrophone::process_audio_(const microphone::AudioCapture &capture) {
+  const audio::AudioStreamInfo &info = capture.stream_info;
+  if (info.get_bits_per_sample() != 32 || info.get_channels() != 1)
+    return;  // the schema only allows 32-bit mono
+  if (info.get_sample_rate() != this->designed_rate_)
+    this->design_(info.get_sample_rate());
+
+  const size_t samples = capture.data.size() / 4;
+  this->output_buffer_.resize(samples * 2);
+  const uint8_t *in = capture.data.data();
+  int16_t *out = reinterpret_cast<int16_t *>(this->output_buffer_.data());
+  const float gain = this->gain_lin_;
+
+  for (size_t i = 0; i < samples; i++) {
+    int32_t s;
+    std::memcpy(&s, in + 4 * i, 4);
+    const float x = static_cast<float>(s) * (1.0f / 2147483648.0f);
+    float y = x - this->dc_x1_ + this->dc_r_ * this->dc_y1_;  // DC blocker
+    this->dc_x1_ = x;
+    this->dc_y1_ = y;
+    for (auto &section : this->chain_)
+      y = section.run(y);
+    const float z = std::tanh(y * gain) * 0.95f;  // soft limiter, never clips
+    out[i] = static_cast<int16_t>(std::lrintf(z * 32767.0f));
+  }
+
+  this->publish_audio_(this->output_buffer_, this->audio_stream_info_, capture.capture_time_us);
+}
+
+}  // namespace esphome::tap_filter
+
+#endif  // USE_ESP32
