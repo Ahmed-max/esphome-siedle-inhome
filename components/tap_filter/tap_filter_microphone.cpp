@@ -58,6 +58,8 @@ void TapFilterMicrophone::design_(uint32_t sample_rate) {
   // Click mute: 10 ms look-ahead, 1 ms fade out, 10 ms fade in, 10 ms envelope release
   this->click_threshold_ = this->click_threshold_db_ < 0.0f ? std::pow(10.0f, this->click_threshold_db_ / 20.0f) : 2.0f;
   this->click_release_ = std::pow(10.0f, this->click_release_db_ / 20.0f);
+  this->click_threshold_power_ = this->click_threshold_ * this->click_threshold_;
+  this->click_power_coef_ = 1.0f - std::exp(-1.0f / (0.002f * fs));
   this->click_max_samples_ = sample_rate * 8 / 10;
   this->env_release_ = std::exp(-1.0f / (0.010f * fs));
   this->mute_down_ = 1.0f - std::exp(-1.0f / (0.001f * fs));
@@ -65,6 +67,7 @@ void TapFilterMicrophone::design_(uint32_t sample_rate) {
   this->delay_.assign(std::max<size_t>(1, sample_rate / 100), 0.0f);
   this->delay_pos_ = 0;
   this->env_ = 0.0f;
+  this->click_power_ = 0.0f;
   this->clicking_ = false;
   this->clicking_samples_ = 0;
   this->mute_remaining_ = 0;
@@ -158,14 +161,17 @@ void TapFilterMicrophone::process_audio_(const microphone::AudioCapture &capture
     float y = x - this->dc_x1_ + this->dc_r_ * this->dc_y1_;  // DC blocker
     this->dc_x1_ = x;
     this->dc_y1_ = y;
+    // Short-term power (2 ms) of the unfiltered input: bus telegrams are ~15 dB above the loudest speech
+    // on this measure, while single speech peaks come much closer to a plain peak detector.
+    this->click_power_ += this->click_power_coef_ * (y * y - this->click_power_);
     for (auto &section : this->chain_)
       y = section.run(y);
 
-    // Click mute, level based: start when the raw input is above the threshold, end when the filtered
+    // Click mute, level based: start when the raw short-term level is above the threshold, end when the filtered
     // signal has settled below the release level. Applied to the audio 10 ms later (look-ahead).
     const float ay = std::fabs(y);
     this->env_ = ay > this->env_ ? ay : this->env_ * this->env_release_;
-    if (std::fabs(x) > this->click_threshold_) {
+    if (this->click_power_ > this->click_threshold_power_) {
       this->clicking_ = true;
       this->clicking_samples_ = 0;
     } else if (this->clicking_) {

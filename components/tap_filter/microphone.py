@@ -50,16 +50,16 @@ CONFIG_SCHEMA = cv.All(
                 min_channels=1,
                 max_channels=1,
             ),
-            cv.Optional(CONF_GAIN, default=45.0): cv.float_range(min=0.0, max=70.0),
+            cv.Optional(CONF_GAIN, default=20.0): cv.float_range(min=0.0, max=70.0),
             cv.Optional(CONF_HIGH_PASS, default=150.0): cv.float_range(min=20.0, max=1000.0),
             cv.Optional(CONF_LOW_PASS, default=6000.0): cv.float_range(min=1000.0, max=7900.0),
             cv.Optional(CONF_MAINS_FREQUENCY, default=50): cv.one_of(50, 60, int=True),
             cv.Optional(CONF_NOTCH_HARMONICS, default=7): cv.int_range(min=0, max=12),
             cv.Optional(CONF_NOTCH_Q, default=15.0): cv.float_range(min=1.0, max=100.0),
-            # Mute bus telegram clicks: raw input level in dBFS, 0 disables
-            cv.Optional(CONF_CLICK_THRESHOLD, default=-28.0): cv.float_range(min=-60.0, max=0.0),
+            # Mute bus telegram clicks: 2 ms RMS level of the raw input in dBFS, 0 disables
+            cv.Optional(CONF_CLICK_THRESHOLD, default=-8.0): cv.float_range(min=-60.0, max=0.0),
             # Mute ends when the filtered signal (before gain) is back below this level, dBFS
-            cv.Optional(CONF_CLICK_RELEASE, default=-65.0): cv.float_range(min=-90.0, max=-20.0),
+            cv.Optional(CONF_CLICK_RELEASE, default=-58.0): cv.float_range(min=-90.0, max=-20.0),
         }
     ).extend(cv.COMPONENT_SCHEMA),
     cv.only_on([PLATFORM_ESP32]),

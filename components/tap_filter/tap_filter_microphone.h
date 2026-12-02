@@ -27,7 +27,7 @@ struct Biquad {
 /// Microphone that cleans up the Siedle bus tap: 32-bit mono in, 16-bit mono out.
 /// DC block -> mains notches -> high-pass -> low-pass -> click mute -> gain -> tanh soft limiter.
 /// Click mute, purely level based: bus telegrams are ~20 V pulses, far above any speech on the tap.
-/// The output is muted while the raw input is above the threshold (10 ms look-ahead, so the click
+/// The output is muted while the raw input's 2 ms RMS level is above the threshold (10 ms look-ahead, so the click
 /// never reaches it) and until the filtered signal has fallen back below the release level, i.e. the
 /// filters have stopped ringing from the pulse. Nothing else is gated.
 /// Runs in the source microphone's data callback (its task); no buffer or task of its own.
@@ -79,8 +79,11 @@ class TapFilterMicrophone final : public Component, public microphone::Microphon
   uint8_t harmonics_{7};
 
   // Click mute (bus telegrams): look-ahead delay so the mute is in place before the click reaches the output
-  float click_threshold_db_{-28.0f};
-  float click_release_db_{-65.0f};
+  float click_threshold_db_{-8.0f};
+  float click_release_db_{-58.0f};
+  float click_threshold_power_{0.158f};
+  float click_power_{0.0f};       // 2 ms running mean square of the DC-blocked raw input
+  float click_power_coef_{0.031f};
   float click_threshold_{0.0398f};
   float click_release_{0.00056f};
   bool clicking_{false};
