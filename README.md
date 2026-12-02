@@ -91,6 +91,38 @@ The defaults were chosen by listening tests on a real Siedle In-Home bus (BFS 85
 
 **Safety:** the In-Home bus is a building-wide ~28 V bus. Connect only through a proper high-impedance, AC-coupled tap, and never short Ta/Tb.
 
+## `bus_talkback` speaker
+
+A wrapper speaker that puts call audio onto the bus through a current-sink talk-back stage (for example an LM358 + BC547 closed-loop sink whose bias is switched by a GPIO and whose audio comes from a PCM5102A DAC). Use it as the `speaker` of a VoIP component.
+
+- Audio only reaches the DAC while the sink is enabled **and** its bias has settled (`settle_time`); otherwise it is dropped and the DAC stays silent.
+- Fixed `gain` and a `tanh` soft limiter at `max_level` (fraction of DAC full scale) cap the bus current.
+- The sink (`enable_output`) is never on longer than `max_on_time`.
+- Switch it from automations: `id(talkback).set_enabled(true)` / `set_enabled(false)`.
+
+```yaml
+speaker:
+  - platform: i2s_audio
+    id: dac
+    i2s_audio_id: i2s_dac
+    dac_type: external
+    i2s_dout_pin: GPIO13
+    channel: mono
+    sample_rate: 16000
+    bits_per_sample: 16bit
+    buffer_duration: 100ms
+  - platform: bus_talkback
+    id: talkback
+    output_speaker: dac
+    enable_output: tx_enable   # gpio output switching the sink bias
+    gain: 10                   # dB
+    max_level: 0.6             # of DAC full scale
+    settle_time: 300ms
+    max_on_time: 5min
+```
+
+Input: 16-bit mono at the output speaker's sample rate.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
