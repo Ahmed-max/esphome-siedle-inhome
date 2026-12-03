@@ -24,8 +24,33 @@ struct Biquad {
   }
 };
 
-/// Microphone that cleans up the Siedle bus tap: 32-bit mono in, 16-bit mono out.
-/// DC block -> mains notches -> high-pass -> low-pass -> click mute -> gain -> tanh soft limiter.
+/// Echo canceller for the bus tap: NLMS with the sink current (RIN) as reference.
+/// The echo path is the bus impedance (≈ 46 Ω, flat, resistive) seen through the tap, so it starts from the taps
+/// measured on 2026-12-03 and only adapts slowly. Adaptation freezes on near-end speech (residual well above the
+/// echo estimate, 300 ms hangover), during bus telegrams and while there is no reference signal.
+class EchoCanceller {
+ public:
+  static constexpr size_t TAPS = 64;
+  static constexpr size_t BULK_DELAY = 8;  // bus input delayed 0.5 ms: the filter also sees 8 "early" reference taps
+  void reset(float sample_rate);
+  /// d = DC-blocked bus sample, r = DC-blocked reference sample, freeze = telegram on the bus.
+  /// Returns the bus sample with the echo removed, delayed by BULK_DELAY samples.
+  float process(float d, float r, bool freeze);
+
+ protected:
+  float h_[TAPS]{};
+  float ref_[2 * TAPS]{};  // reference history, written twice so h_ always reads a contiguous window
+  size_t ref_pos_{0};
+  float ref_power_{0};     // sum of the TAPS newest reference samples squared
+  float d_delay_[BULK_DELAY]{};
+  size_t d_pos_{0};
+  float err_power_{0}, est_power_{0}, power_coef_{0.003f};
+  uint32_t hold_{0}, hangover_{4800}, freeze_hold_{0}, freeze_samples_{800};
+};
+
+/// Microphone that cleans up the Siedle bus tap: 32-bit mono (bus) or stereo (bus, sink-current reference) in,
+/// 16-bit mono out.
+/// [echo canceller] -> DC block -> mains notches -> high-pass -> low-pass -> click mute -> gain -> tanh soft limiter.
 /// Click mute, purely level based: bus telegrams are ~20 V pulses, far above any speech on the tap.
 /// The output is muted while the raw input's 2 ms RMS level is above the threshold (10 ms look-ahead, so the click
 /// never reaches it) and until the filtered signal has fallen back below the release level, i.e. the
@@ -58,6 +83,8 @@ class TapFilterMicrophone final : public Component, public microphone::Microphon
   void set_click_threshold_db(float db) { this->click_threshold_db_ = db; }
   /// Click mute ends once the filtered signal (before gain) has fallen below this level (dBFS).
   void set_click_release_db(float db) { this->click_release_db_ = db; }
+  /// Source is stereo: channel 0 = bus, channel 1 = sink current (echo reference).
+  void set_echo_cancel(bool on) { this->echo_cancel_ = on; }
 
  protected:
   void design_(uint32_t sample_rate);
@@ -69,6 +96,10 @@ class TapFilterMicrophone final : public Component, public microphone::Microphon
   uint32_t designed_rate_{0};
 
   float dc_r_{0.992f}, dc_x1_{0}, dc_y1_{0};
+  float ref_x1_{0}, ref_y1_{0};  // DC blocker of the echo reference
+  bool echo_cancel_{false};
+  volatile bool reset_pending_{false};
+  EchoCanceller aec_;
 
   volatile float gain_lin_{177.8f};
   float gain_db_{45.0f};

@@ -1,6 +1,8 @@
 """tap_filter microphone: cleans up the Siedle bus tap audio on the ESP.
 
-Takes 32-bit mono audio from another microphone and outputs 16-bit mono:
+Takes 32-bit audio from another microphone and outputs 16-bit mono. Mono = bus only.
+With echo_cancel: stereo source, channel 0 = bus, channel 1 = sink current (talk-back reference);
+an NLMS echo canceller (measured echo path, slow adaptation) runs first. Then:
 DC block -> mains-hum notches (fundamental + harmonics) -> 2nd-order high-pass
 -> 2nd-order low-pass -> click mute (bus telegrams) -> gain -> soft limiter (tanh).
 Defaults are the "gentle" setting chosen by listening tests (README §5.5).
@@ -8,7 +10,7 @@ Defaults are the "gentle" setting chosen by listening tests (README §5.5).
 import esphome.codegen as cg
 from esphome.components import audio, microphone
 import esphome.config_validation as cv
-from esphome.const import CONF_ID, CONF_MICROPHONE, PLATFORM_ESP32
+from esphome.const import CONF_CHANNELS, CONF_ID, CONF_MICROPHONE, PLATFORM_ESP32
 from esphome.types import ConfigType
 
 from . import tap_filter_ns
@@ -24,6 +26,7 @@ CONF_NOTCH_HARMONICS = "notch_harmonics"
 CONF_NOTCH_Q = "notch_q"
 CONF_CLICK_THRESHOLD = "click_threshold"
 CONF_CLICK_RELEASE = "click_release"
+CONF_ECHO_CANCEL = "echo_cancel"
 
 TapFilterMicrophone = tap_filter_ns.class_(
     "TapFilterMicrophone", cg.Component, microphone.Microphone
@@ -40,6 +43,15 @@ def _set_stream_limits(config: ConfigType) -> ConfigType:
     return config
 
 
+def _validate_channels(config: ConfigType) -> ConfigType:
+    channels = config[CONF_MICROPHONE][CONF_CHANNELS]
+    if config[CONF_ECHO_CANCEL] and len(channels) != 2:
+        raise cv.Invalid("echo_cancel needs two source channels: [bus, sink current], e.g. channels: [0, 1]")
+    if not config[CONF_ECHO_CANCEL] and len(channels) != 1:
+        raise cv.Invalid("two source channels are only used with echo_cancel: true")
+    return config
+
+
 CONFIG_SCHEMA = cv.All(
     microphone.MICROPHONE_SCHEMA.extend(
         {
@@ -48,7 +60,7 @@ CONFIG_SCHEMA = cv.All(
                 min_bits_per_sample=32,
                 max_bits_per_sample=32,
                 min_channels=1,
-                max_channels=1,
+                max_channels=2,
             ),
             cv.Optional(CONF_GAIN, default=20.0): cv.float_range(min=0.0, max=70.0),
             cv.Optional(CONF_HIGH_PASS, default=150.0): cv.float_range(min=20.0, max=1000.0),
@@ -60,8 +72,11 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_CLICK_THRESHOLD, default=-8.0): cv.float_range(min=-60.0, max=0.0),
             # Mute ends when the filtered signal (before gain) is back below this level, dBFS
             cv.Optional(CONF_CLICK_RELEASE, default=-58.0): cv.float_range(min=-90.0, max=-20.0),
+            # Stereo source: channel 0 = bus, channel 1 = sink current (echo reference)
+            cv.Optional(CONF_ECHO_CANCEL, default=False): cv.boolean,
         }
     ).extend(cv.COMPONENT_SCHEMA),
+    _validate_channels,
     cv.only_on([PLATFORM_ESP32]),
     _set_stream_limits,
 )
@@ -90,3 +105,4 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_notch_q(config[CONF_NOTCH_Q]))
     cg.add(var.set_click_threshold_db(config[CONF_CLICK_THRESHOLD]))
     cg.add(var.set_click_release_db(config[CONF_CLICK_RELEASE]))
+    cg.add(var.set_echo_cancel(config[CONF_ECHO_CANCEL]))
