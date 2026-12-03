@@ -2,13 +2,15 @@
 
 Takes 32-bit audio from another microphone and outputs 16-bit mono. Mono = bus only.
 With echo_cancel: stereo source, channel 0 = bus, channel 1 = sink current (talk-back reference);
-an NLMS echo canceller (measured echo path, slow adaptation) runs first. Then:
+Espressif's ESP-SR AEC (afe_aec, same engine and calls as n-IA-hane's esp_aec) runs after the DC block,
+bus as "microphone", sink current as "reference". Then:
 DC block -> mains-hum notches (fundamental + harmonics) -> 2nd-order high-pass
 -> 2nd-order low-pass -> click mute (bus telegrams) -> gain -> soft limiter (tanh).
 Defaults are the "gentle" setting chosen by listening tests (README §5.5).
 """
 import esphome.codegen as cg
 from esphome.components import audio, microphone
+from esphome.components.esp32 import add_idf_component
 import esphome.config_validation as cv
 from esphome.const import CONF_CHANNELS, CONF_ID, CONF_MICROPHONE, PLATFORM_ESP32
 from esphome.types import ConfigType
@@ -27,6 +29,16 @@ CONF_NOTCH_Q = "notch_q"
 CONF_CLICK_THRESHOLD = "click_threshold"
 CONF_CLICK_RELEASE = "click_release"
 CONF_ECHO_CANCEL = "echo_cancel"
+CONF_ECHO_CANCEL_MODE = "echo_cancel_mode"
+CONF_ECHO_CANCEL_FILTER_LENGTH = "echo_cancel_filter_length"
+
+# ESP-SR afe_type / afe_mode (esp_afe_config.h). Low-cost variants only: the high-performance ones need a large
+# contiguous DMA-capable internal block. fd/voip include ESP-SR's non-linear residual echo suppression; sr does not.
+AEC_MODES = {
+    "fd_low_cost": (3, 0),
+    "voip_low_cost": (1, 0),
+    "sr_low_cost": (0, 0),
+}
 
 TapFilterMicrophone = tap_filter_ns.class_(
     "TapFilterMicrophone", cg.Component, microphone.Microphone
@@ -74,6 +86,9 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_CLICK_RELEASE, default=-58.0): cv.float_range(min=-90.0, max=-20.0),
             # Stereo source: channel 0 = bus, channel 1 = sink current (echo reference)
             cv.Optional(CONF_ECHO_CANCEL, default=False): cv.boolean,
+            cv.Optional(CONF_ECHO_CANCEL_MODE, default="fd_low_cost"): cv.one_of(*AEC_MODES, lower=True),
+            # ESP-SR filter length 1-8; 4 is Espressif's recommendation (about a 64 ms echo tail)
+            cv.Optional(CONF_ECHO_CANCEL_FILTER_LENGTH, default=4): cv.int_range(min=1, max=8),
         }
     ).extend(cv.COMPONENT_SCHEMA),
     _validate_channels,
@@ -106,3 +121,9 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_click_threshold_db(config[CONF_CLICK_THRESHOLD]))
     cg.add(var.set_click_release_db(config[CONF_CLICK_RELEASE]))
     cg.add(var.set_echo_cancel(config[CONF_ECHO_CANCEL]))
+    if config[CONF_ECHO_CANCEL]:
+        aec_type, aec_cost = AEC_MODES[config[CONF_ECHO_CANCEL_MODE]]
+        cg.add(var.set_echo_cancel_mode(aec_type, aec_cost))
+        cg.add(var.set_echo_cancel_filter_length(config[CONF_ECHO_CANCEL_FILTER_LENGTH]))
+        # same esp-sr version as n-IA-hane's esp_aec (full-duplex AEC fixes of the 2.x line)
+        add_idf_component(name="espressif/esp-sr", ref="2.6.0")
